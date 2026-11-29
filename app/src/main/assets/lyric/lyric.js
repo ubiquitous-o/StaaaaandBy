@@ -67,12 +67,42 @@
 
     // Adaptive quality. The phone throttles its clocks hard when it gets hot on the Qi pad
     // (measured: 1.1 GHz instead of 3+, frames 8-60 ms instead of 2 ms). When frames run long,
-    // draw at 1 CSS px per canvas px (a quarter of the pixels) and at 30 fps; when they are
-    // quick again, go back up. Text this large still reads fine at half resolution.
+    // draw at 1 CSS px per canvas px (a quarter of the pixels) and at 30 fps, and stay there
+    // (see adapt()). Text this large still reads fine at half resolution.
     let DPR_CAP = 2;
     let MAX_FPS = 60;
-    const SLOW_MS = 12, FAST_MS = 4;
-    let slowWindows = 0, fastWindows = 0;
+    const SLOW_MS = 12;
+    let slowWindows = 0;
+
+    // Self-healing for the canvas. After a while (heavier parts make it sooner) the WebView
+    // drops this canvas into a slow mode and never leaves it: the simplest cut then gets ~36
+    // frames/s instead of the screen's 120, although the script's own draw time is under 1 ms.
+    // Re-creating the backing store (assigning canvas.width) restores full speed at once, and
+    // costs nothing visible because every frame is drawn from scratch. So: watch the rate at
+    // which the browser hands out frames while drawing, and reset when it sags. If a reset did
+    // not help (the content really is that heavy), wait longer before the next one.
+    const HEAL_TICKS_PER_S = 45;          // below this while drawing = sagging (healthy is 60 or 120)
+    let healWinStart = 0, healTicks = 0, healDraws = 0, healNextAt = 0, healBackoffMs = 3000, healCount = 0;
+    function resetCanvas() {
+        const w = canvas.width;
+        canvas.width = w + 2; canvas.width = w;   // a real size change, then back: forces a new backing store
+        lastT = -1;
+    }
+    function heal(now) {
+        if (!healWinStart) { healWinStart = now; return; }
+        const dt = now - healWinStart;
+        if (dt < 1000) return;
+        const ticksPerS = healTicks * 1000 / dt, drawing = healDraws >= 8;
+        healWinStart = now; healTicks = 0; healDraws = 0;
+        if (!drawing) return;
+        if (ticksPerS >= HEAL_TICKS_PER_S) { if (now >= healNextAt) healBackoffMs = 3000; return; }
+        if (now < healNextAt) return;
+        resetCanvas();
+        healCount++;
+        console.log(`perf: ${ticksPerS.toFixed(0)} frames/s offered, canvas reset #${healCount} (next check in ${healBackoffMs / 1000}s)`);
+        healNextAt = now + healBackoffMs;
+        healBackoffMs = Math.min(60000, healBackoffMs * 2);
+    }
     // Draw at most MAX_FPS often. The Flip's screen runs at 120 Hz, but JIZURA plans its motion at
     // 60 fps, so drawing every refresh only doubles the GPU work (and the heat on the Qi pad).
     const minFrameMs = () => 1000 / MAX_FPS - 1;
@@ -121,6 +151,11 @@
     J.resolveStyle = (project) => {
         const st = baseResolveStyle(project);
         if (schemes && schemes.length) st.schemes = schemes.map(sc => Object.assign({}, sc));
+        // No film grain and no scanlines. Each is a full-frame 'overlay' / 'multiply' fill, and
+        // blends that read the destination are very slow in the phone's WebView. Measured on a
+        // Galaxy Z Flip7 at full resolution with the mono style (grain 0.9, scan 0.3):
+        // 6 draws/s with both, 28 without. Paper and vignette stay.
+        if (st.texture) { st.texture.grain = 0; st.texture.scan = 0; }
         return st;
     };
 
@@ -171,6 +206,7 @@
         requestAnimationFrame(tick);
         statTicks++;
         const now = performance.now();
+        healTicks++; heal(now);
         if (now - statSince >= 10000) {
             if (statFrames) {
                 const avg = statDraw / statFrames;
@@ -192,27 +228,24 @@
         // page managed 4-6 fps (60-140 ms per frame); without them 110+ fps at full resolution.
         renderer.frame(ctx, plan, t, { scale: canvas.width / plan.W, fast: true, noHud: true });
         const dt = performance.now() - t0;
-        statFrames++; statDraw += dt; if (dt > statMax) statMax = dt;
+        healDraws++; statFrames++; statDraw += dt; if (dt > statMax) statMax = dt;
     }
 
     /**
-     * Step quality down after 2 slow 10 s windows, back up after 3 quick ones.
+     * Step quality down after 2 slow 10 s windows, and stay there until the page goes away.
      * A window is slow when frames took long to draw OR few of them made it to the screen
      * (the compositor, not this script, is the bottleneck on a throttled phone); windows with
-     * hardly any draws (paused, track change) are ignored rather than resetting the count.
+     * hardly any draws (paused, track change) are ignored.
+     * There is no step back up: being quick at half resolution says nothing about full
+     * resolution, and stepping up made the picture alternate between smooth and choppy
+     * every minute.
      */
     function adapt(avgMs, drawn, ticksPerS) {
-        if (drawn < 20) return;
-        const slow = avgMs > SLOW_MS || ticksPerS < 20;
-        const fast = avgMs < FAST_MS && ticksPerS > 50;
-        if (slow) { slowWindows++; fastWindows = 0; } else if (fast) { fastWindows++; slowWindows = 0; }
-        if (slowWindows >= 2 && (DPR_CAP > 1 || MAX_FPS > 30)) {
+        if (drawn < 20 || (DPR_CAP <= 1 && MAX_FPS <= 30)) return;
+        if (avgMs > SLOW_MS || ticksPerS < 20) slowWindows++; else slowWindows = 0;
+        if (slowWindows >= 2) {
             DPR_CAP = 1; MAX_FPS = 30; slowWindows = 0;
-            console.log('perf: frames are slow, dropping to half resolution / 30 fps');
-            sizeCanvas();
-        } else if (fastWindows >= 3 && (DPR_CAP < 2 || MAX_FPS < 60)) {
-            DPR_CAP = 2; MAX_FPS = 60; fastWindows = 0;
-            console.log('perf: frames are quick, back to full resolution / 60 fps');
+            console.log('perf: frames are slow, dropping to half resolution / 30 fps for good');
             sizeCanvas();
         }
     }
