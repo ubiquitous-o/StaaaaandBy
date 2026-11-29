@@ -19,6 +19,10 @@
     const EXCLUDED_PARTS = {
         // カチンコ, カセット, 駅名標, カレンダー, 路線図, ポラロイド, 障子, 掛け軸, かるた札, 目次, 値札(「お買い得」), 警告ラベル(「注意」「NOTICE」), 校正刷り(「ママ」「太字」)
         layout: new Set(['clapper', 'cassette', 'stationSign', 'calendar', 'routeMap', 'polaroid', 'shoji', 'kakejiku', 'karuta', 'contents', 'priceTag', 'warningLabel', 'proofread']),
+        // 集中線 (the same idea exists as a decoration, a background and a screen effect)
+        decor: new Set(['speedCorner']),
+        bg: new Set(['speedLines']),
+        fx: new Set(['focusLines']),
     };
     const baseRandomOk = J.randomOk;
     J.randomOk = (project, g, k) => {

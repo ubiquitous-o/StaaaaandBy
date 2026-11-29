@@ -23,8 +23,8 @@ android {
         applicationId = "com.kazuto.standby"
         minSdk = 27
         targetSdk = 35
-        versionCode = 27
-        versionName = "1.2.2"
+        versionCode = 28
+        versionName = "1.2.3"
     }
 
     signingConfigs {
