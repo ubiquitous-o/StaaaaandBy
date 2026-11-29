@@ -17,8 +17,8 @@
     // Parts (by group) that must never be used: the planner and the random look both ask
     // J.randomOk before enabling a part, so refusing here removes them everywhere.
     const EXCLUDED_PARTS = {
-        // カチンコ, カセット, 駅名標, カレンダー, 路線図, ポラロイド, 障子, 掛け軸, かるた札, 目次, 値札(「お買い得」), 警告ラベル(「注意」「NOTICE」)
-        layout: new Set(['clapper', 'cassette', 'stationSign', 'calendar', 'routeMap', 'polaroid', 'shoji', 'kakejiku', 'karuta', 'contents', 'priceTag', 'warningLabel']),
+        // カチンコ, カセット, 駅名標, カレンダー, 路線図, ポラロイド, 障子, 掛け軸, かるた札, 目次, 値札(「お買い得」), 警告ラベル(「注意」「NOTICE」), 校正刷り(「ママ」「太字」)
+        layout: new Set(['clapper', 'cassette', 'stationSign', 'calendar', 'routeMap', 'polaroid', 'shoji', 'kakejiku', 'karuta', 'contents', 'priceTag', 'warningLabel', 'proofread']),
     };
     const baseRandomOk = J.randomOk;
     J.randomOk = (project, g, k) => {
@@ -42,6 +42,20 @@
     };
     for (const [key, sub] of Object.entries(FONT_SUBSTITUTES)) {
         if (J.FONTS[key] && J.FONTS[sub]) J.FONTS[key] = Object.assign({}, J.FONTS[sub], { label: J.FONTS[sub].label + ' (for ' + J.FONTS[key].label + ')' });
+    }
+
+    // Even odds for every part. JIZURA gives each part a weight `w` (basic layouts high, novelty
+    // ones low) and tall-frame multipliers; flatten them so each part that fits the text is as
+    // likely as any other. `portrait: 0` means "cannot be laid out on a tall frame" and stays.
+    // What still shapes the pick: whether the part fits the text, not repeating the last one,
+    // which entrances suit which layout, and emphasis / very short cuts.
+    for (const g of J.GROUP_KEYS) {
+        for (const k of J.order(g)) {
+            const d = J.registry(g)[k];
+            if (!d) continue;
+            d.w = 1;
+            if (g === 'layout' && d.portrait !== 0) d.portrait = 1;
+        }
     }
 
     // Line breaking: word boundaries, particles, balanced width (see linebreak.js)
@@ -118,12 +132,6 @@
     // frame-time stats, logged every 10 s (visible in logcat through the WebChromeClient)
     let statFrames = 0, statDraw = 0, statMax = 0, statSince = performance.now(), statTicks = 0;
 
-    function hashString(s) {
-        let h = 0x811c9dc5;
-        for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
-        return h >>> 0;
-    }
-
     /** The window's own aspect as a reduced "w:h" key (1080x2520 → "3:7"), so the frame fills the screen. */
     function windowAspect() {
         const w = Math.max(1, Math.round(window.innerWidth)), h = Math.max(1, Math.round(window.innerHeight));
@@ -132,9 +140,9 @@
         return `${w / g}:${h / g}`;
     }
 
-    /** A random look seeded by the track, so a song always opens the same way. */
-    function rollLook(seed) {
-        const rnd = seed == null ? Math.random : J.rng(seed);
+    /** A fresh random look: style, mood, intensities and the plan's seed. Not tied to the track, so a song looks different every time it comes up. */
+    function rollLook() {
+        const rnd = Math.random;
         // wa: false = no 和風 motifs (提灯・障子・家紋…); horror stays off
         const base = Object.assign(J.defaultProject(), { extra: true, typo: true, kinetic: true, wa: false, horror: false });
         let look = J.omakase(base, rnd);
@@ -156,6 +164,9 @@
         // Galaxy Z Flip7 at full resolution with the mono style (grain 0.9, scan 0.3):
         // 6 draws/s with both, 28 without. Paper and vignette stay.
         if (st.texture) { st.texture.grain = 0; st.texture.scan = 0; }
+        // No per-style favourites among the parts: every part gets its own (flattened) weight.
+        st.bias = { layout: {}, enter: {}, exit: {}, treat: {}, bg: {}, cam: {}, trans: {}, fx: {} };
+        st.decor = {};
         return st;
     };
 
@@ -173,7 +184,10 @@
         project.fx = Object.assign({}, project.fx, { hud: 'off', koma: 0, onTwos: false });
         // LRC times are the whole timing: no BPM grid to snap to.
         project.timing = Object.assign({}, project.timing, { bpm: 0, snap: false });
-        project.enabled = Object.assign({}, J.defaultProject().enabled, look.enabled);
+        // The random look only switches on the parts tagged for its mood (plus a sprinkle), which
+        // leaves most parts all but unseen. Enable everything instead: the exclusions above
+        // (J.randomOk) still apply, and the mood keeps deciding the intensities in project.fx.
+        project.enabled = J.defaultProject().enabled;
         plan = J.plan(project, song.durationMs ? { duration: song.durationMs / 1000 } : null);
         console.log(`look: style=${project.style} (${(J.STYLES[project.style] || {}).name || '?'}) mood=${project.mood} ` +
             `colours=${schemes ? 'album art' : 'style'} cuts=${plan.cuts.length}`);
@@ -265,7 +279,7 @@
             const { lyrics } = window.lrcToJizura(s.lrc);
             song = { key: s.key, title: s.title, artist: s.artist, durationMs: s.durationMs, lyrics };
             schemes = Array.isArray(s.schemes) && s.schemes.length ? s.schemes : null;
-            look = rollLook(hashString(s.key));
+            look = rollLook();
             buildPlan();
         },
         /**
@@ -292,7 +306,7 @@
             anchor = { positionMs: a.positionMs, playing: !!a.playing, speed: a.speed || 1, at: performance.now() };
         },
         /** A fresh random look for the current song. */
-        reroll() { if (!song) return; look = rollLook(null); buildPlan(); },
+        reroll() { if (!song) return; look = rollLook(); buildPlan(); },
     };
 
     requestAnimationFrame(tick);
